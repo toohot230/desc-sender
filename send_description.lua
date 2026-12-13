@@ -147,7 +147,6 @@ end
 
 local lastText, lastSent = nil, 0
 while true do
-    checkDone()
     local text = buildLine()
     if text ~= lastText or (os.clock() - lastSent) >= RESEND_EVERY then
         if sendDescription(text) then
@@ -155,5 +154,11 @@ while true do
             lastSent = os.clock()
         end
     end
+
+    -- ตั้ง DONE หลังจาก Description ล่าสุดส่งสำเร็จแล้วเท่านั้น
+    if lastText == text then
+        checkDone()
+    end
+
     task.wait(INTERVAL)
 end
