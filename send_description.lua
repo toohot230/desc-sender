@@ -19,7 +19,18 @@ local RESEND_EVERY = cfg.ResendEvery or 5   -- ส่งซ้ำทุกกี
 -- ตั้งสถานะ DONE อัตโนมัติเมื่อตรงเงื่อนไข (ปิดได้ด้วย AutoDone = false)
 local AUTO_DONE = cfg.AutoDone ~= false
 local DONE_STYLE = cfg.DoneStyle or "TimeskipShoyo5"
-local DONE_ABILITIES = cfg.DoneAbilities or { "Extra Touch", "Magnetic Pull", "Shield Breaker" }
+-- ใส่ได้ทั้งชื่อที่เห็นบนจอและชื่อภายในของเกม (Extra Touch = FourthTouch)
+local DONE_ABILITIES = cfg.DoneAbilities or { "Extra Touch", "FourthTouch", "Magnetic Pull", "Shield Breaker" }
+
+-- ตารางแปลงชื่อภายในของเกม -> ชื่อที่โชว์ใน Description
+-- เพิ่มบรรทัดใหม่ได้เอง หรือส่งมาทาง DescConfig.AbilityNames
+local ABILITY_NAMES = {
+    FourthTouch = "Extra Touch",
+    TeamSpirit = "Team Spirit",
+}
+for k, v in pairs(cfg.AbilityNames or {}) do
+    ABILITY_NAMES[k] = v
+end
 
 local req = (syn and syn.request) or request or http_request
 
@@ -44,8 +55,10 @@ end
 
 local function buildLine()
     local function a(n) return tostring(player:GetAttribute(n)) end
+    local ability = a("Gameplay_Ability")
+    ability = ABILITY_NAMES[ability] or ability
     return ("เลเวล %s • 🏐 สไตล์ %s • ✨ อบิลิตี้ %s"):format(
-        a("User_Level"), a("Gameplay_Style"), a("Gameplay_Ability"))
+        a("User_Level"), a("Gameplay_Style"), ability)
 end
 
 local function sendDescription(text)
@@ -85,9 +98,12 @@ local function matchesTarget()
     if norm(player:GetAttribute("Gameplay_Style")) ~= norm(DONE_STYLE) then
         return false
     end
-    local ability = norm(player:GetAttribute("Gameplay_Ability"))
+    local raw = tostring(player:GetAttribute("Gameplay_Ability"))
+    local ability = norm(raw)
+    local shown = norm(ABILITY_NAMES[raw] or raw) -- เทียบชื่อที่แปลงแล้วด้วย
     for _, name in ipairs(DONE_ABILITIES) do
-        if ability == norm(name) then
+        local n = norm(name)
+        if ability == n or shown == n then
             return true -- อบิลิตี้ตรงอย่างใดอย่างหนึ่งก็พอ
         end
     end
