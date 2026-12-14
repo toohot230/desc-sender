@@ -54,6 +54,10 @@ local function fetchKey()
 end
 
 local function buildLine()
+    -- ข้อมูลยังไม่มา (ยังอยู่หน้าโหลด/ล็อบบี้ หรือเกมเปลี่ยนชื่อ Attribute) ห้ามส่งทับ Description เดิมด้วย nil
+    if player:GetAttribute("User_Level") == nil or player:GetAttribute("Gameplay_Style") == nil then
+        return nil
+    end
     local function a(n) return tostring(player:GetAttribute(n)) end
     local ability = a("Gameplay_Ability")
     ability = ABILITY_NAMES[ability] or ability
@@ -162,18 +166,27 @@ local function checkDone()
 end
 
 local lastText, lastSent = nil, 0
+local warnedNil = false
 while true do
     local text = buildLine()
-    if text ~= lastText or (os.clock() - lastSent) >= RESEND_EVERY then
-        if sendDescription(text) then
-            lastText = text
-            lastSent = os.clock()
+    if not text then
+        if not warnedNil then
+            warnedNil = true
+            warn("[Desc] ยังไม่เจอ User_Level/Gameplay_Style ของผู้เล่น รอข้อมูลอยู่ (อยู่ในเกมหลักแล้วหรือยัง?)")
         end
-    end
+    else
+        warnedNil = false
+        if text ~= lastText or (os.clock() - lastSent) >= RESEND_EVERY then
+            if sendDescription(text) then
+                lastText = text
+                lastSent = os.clock()
+            end
+        end
 
-    -- ตั้ง DONE หลังจาก Description ล่าสุดส่งสำเร็จแล้วเท่านั้น
-    if lastText == text then
-        checkDone()
+        -- ตั้ง DONE หลังจาก Description ล่าสุดส่งสำเร็จแล้วเท่านั้น
+        if lastText == text then
+            checkDone()
+        end
     end
 
     task.wait(INTERVAL)
