@@ -16,16 +16,23 @@ local cfg = getgenv().FischConfig or {}
 local INTERVAL = cfg.Interval or 5          -- วนลูปทุกกี่วินาที
 local RESEND_EVERY = cfg.ResendEvery or 5   -- ส่งซ้ำทุกกี่วินาที แม้ข้อความไม่เปลี่ยน
 
--- ตั้งสถานะ DONE อัตโนมัติเมื่อเลเวลถึงเป้า (ต้องเปิดเองด้วย AutoDone = true)
+-- ตั้งสถานะ DONE อัตโนมัติ (ต้องเปิดเองด้วย AutoDone = true)
+-- เงื่อนไข: เลเวลถึง DoneLevel และ (ถ้าใส่ DoneRods) มีเบ็ดตามรายการ
+--   DoneRodsMode = "all" ต้องมีครบทุกอัน (ค่าเริ่มต้น), "any" มีอันใดอันหนึ่งก็พอ
+--   ไม่สนเลเวล ให้ตั้ง DoneLevel = 0
 local AUTO_DONE = cfg.AutoDone == true
 local DONE_LEVEL = cfg.DoneLevel or 1000
+local DONE_ROD_COUNT = tonumber(cfg.DoneRodCount) or 0  -- จำนวนเบ็ดขั้นต่ำ (0 = ไม่เช็ก)
+local DONE_RODS = cfg.DoneRods or {}
+local DONE_RODS_MODE = (cfg.DoneRodsMode == "any") and "any" or "all"
 
 -- เปิด/ปิดแต่ละช่องข้อมูล (ไม่ตั้ง = ใช้ค่าเริ่มต้นนี้)
 local DEFAULT_SHOW = {
     money = true,    -- เงิน C$
-    rods = true,     -- จำนวนเบ็ดที่มี (นับจาก Tool ที่ชื่อมี "Rod")
+    rods = true,     -- จำนวนเบ็ดที่มีจริง (จากข้อมูลผู้เล่นของเกม)
     rodlist = false, -- แสดงชื่อเบ็ดทั้งหมดด้วย (อาจยาว)
-    level = false,   -- เลเวล
+    want = true,     -- เบ็ดเป้าหมายใน DoneRods ว่ามีแล้วหรือยัง (✅/❌) โชว์เฉพาะเมื่อใส่ DoneRods
+    level = true,    -- เลเวล
     rod = false,     -- เบ็ดที่สวมอยู่
     fish = false,    -- จำนวนปลาที่จับได้ทั้งหมด
     bait = false,   -- เหยื่อ
@@ -91,9 +98,57 @@ local function nonEmpty(v)
     return tostring(v)
 end
 
--- นับเบ็ดที่มี: Tool ที่ชื่อมีคำว่า "rod" ใน Backpack และตัวละคร (นับชื่อที่ไม่ซ้ำกัน)
+-- นับเบ็ดที่มีจริง
+-- ที่มาหลัก (จากผลสแกน): ข้อมูลผู้เล่นที่เกมโหลดไว้ในเครื่อง
+--   ReplicatedStorage.client.legacyControllers.DataController -> PlayerDataReplicator.Data.Rods
+--   เป็นตารางที่ key คือชื่อเบ็ดที่เรามี
+-- ถ้าอ่านไม่ได้ (เกมอัปเดตเปลี่ยนที่) จะถอยไปนับ Tool ในกระเป๋าแบบเดิม ซึ่งได้แค่เบ็ดที่สวมอยู่
+local RS = game:GetService("ReplicatedStorage")
+local dataCtrl, rodLibrary
+
+local function ownedRodTable()
+    if not dataCtrl then
+        local ok, mod = pcall(function()
+            return require(RS.client.legacyControllers.DataController)
+        end)
+        if ok and type(mod) == "table" then dataCtrl = mod end
+    end
+    local rep = dataCtrl and dataCtrl.PlayerDataReplicator
+    local data = type(rep) == "table" and rep.Data
+    local rods = type(data) == "table" and data.Rods
+    if type(rods) == "table" then return rods end
+    return nil
+end
+
+local function isRodName(name)
+    if rodLibrary == nil then
+        local ok, lib = pcall(function() return require(RS.shared.modules.library.rods) end)
+        rodLibrary = (ok and type(lib) == "table") and lib or false
+    end
+    if not rodLibrary then return true end -- เปิดคลังเบ็ดไม่ได้ ก็เชื่อข้อมูลผู้เล่นไปเลย
+    return rodLibrary[name] ~= nil
+end
+
+local warnedFallback = false
+-- คืน จำนวน, รายชื่อ, ที่มา ("data" หรือ "tool")
 local function countRods()
-    local names, seen = {}, {}
+    local names = {}
+    local owned = ownedRodTable()
+    if owned then
+        for name in pairs(owned) do
+            if type(name) == "string" and isRodName(name) then
+                table.insert(names, name)
+            end
+        end
+        table.sort(names)
+        return #names, names, "data"
+    end
+
+    if not warnedFallback then
+        warnedFallback = true
+        warn("[Fisch] อ่านรายการเบ็ดจากข้อมูลผู้เล่นไม่ได้ จะนับเฉพาะเบ็ดในกระเป๋า (อาจได้แค่ 1)")
+    end
+    local seen = {}
     local function scan(container)
         if not container then return end
         for _, item in ipairs(container:GetChildren()) do
@@ -106,7 +161,29 @@ local function countRods()
     scan(player:FindFirstChildOfClass("Backpack"))
     scan(player.Character)
     table.sort(names)
-    return #names, names
+    return #names, names, "tool"
+end
+
+-- เทียบชื่อแบบไม่สนช่องว่างและตัวพิมพ์ ("carrot rod" = "Carrot Rod")
+local function norm(s)
+    return (tostring(s):gsub("%s", ""):lower())
+end
+
+-- เช็กเบ็ดเป้าหมาย: คืน (ผ่านเงื่อนไขไหม, ตาราง have[ชื่อใน DoneRods] = true/false, ที่มา)
+local function rodStatus()
+    local _, names, src = countRods()
+    local owned = {}
+    for _, n in ipairs(names) do owned[norm(n)] = true end
+    local have, got = {}, 0
+    for _, want in ipairs(DONE_RODS) do
+        have[want] = owned[norm(want)] == true
+        if have[want] then got += 1 end
+    end
+    local ok
+    if #DONE_RODS == 0 then ok = true
+    elseif DONE_RODS_MODE == "any" then ok = got > 0
+    else ok = got == #DONE_RODS end
+    return ok, have, src
 end
 
 -- ===== แต่ละช่องข้อมูล (เรียงตามลำดับที่แสดง) =====
@@ -118,12 +195,23 @@ local fields = {
         return "💰 " .. short(leader("C$") or stat("coins")) .. " C$"
     end },
     { "rods", function()
-        local n = countRods()
-        return "🎣 เบ็ด " .. n .. " อัน"
+        local n, _, src = countRods()
+        -- ใส่ * ท้ายตัวเลข ถ้านับได้แค่จากกระเป๋า (ตัวเลขไม่ครบ)
+        local goal = DONE_ROD_COUNT > 0 and ("/" .. DONE_ROD_COUNT) or ""
+        return "🎣 เบ็ด " .. n .. (src == "tool" and "*" or "") .. goal .. " อัน"
     end },
     { "rodlist", function()
         local _, names = countRods()
         return #names > 0 and ("(" .. table.concat(names, ", ") .. ")") or "(ไม่มี)"
+    end },
+    { "want", function()
+        if #DONE_RODS == 0 then return nil end
+        local _, have = rodStatus()
+        local parts = {}
+        for _, name in ipairs(DONE_RODS) do
+            table.insert(parts, name .. (have[name] and " ✅" or " ❌"))
+        end
+        return "🎯 " .. table.concat(parts, ", ")
     end },
     { "rod", function()
         return "🎣 สวม " .. nonEmpty(stat("rod"))
@@ -214,6 +302,18 @@ local function checkDone()
     if os.clock() - lastDoneTry < 30 then return end -- ลองซ้ำไม่ถี่เกินไป
     local level = currentLevel()
     if not level or level < DONE_LEVEL then return end
+    local rodCount = nil
+    if DONE_ROD_COUNT > 0 or #DONE_RODS > 0 then
+        local n, _, src = countRods()
+        -- ถ้านับได้แค่จากกระเป๋า ข้อมูลไม่ครบ อย่าเพิ่งตั้ง DONE
+        if src ~= "data" then return end
+        if n < DONE_ROD_COUNT then return end
+        rodCount = n
+        if #DONE_RODS > 0 then
+            local rodsOk = rodStatus()
+            if not rodsOk then return end
+        end
+    end
     lastDoneTry = os.clock()
 
     if not apiKey and not fetchKey() then return end
@@ -246,7 +346,14 @@ local function checkDone()
     end
     if res.StatusCode == 200 then
         doneFinished = true
-        print("[Fisch] เลเวล " .. level .. " ถึงเป้า " .. DONE_LEVEL .. " -> ตั้งสถานะ DONE แล้ว")
+        local why = "เลเวล " .. level .. " ถึงเป้า " .. DONE_LEVEL
+        if DONE_ROD_COUNT > 0 then
+            why = why .. " และมีเบ็ด " .. tostring(rodCount) .. " อัน (ขั้นต่ำ " .. DONE_ROD_COUNT .. ")"
+        end
+        if #DONE_RODS > 0 then
+            why = why .. " และมีเบ็ด (" .. DONE_RODS_MODE .. "): " .. table.concat(DONE_RODS, ", ")
+        end
+        print("[Fisch] " .. why .. " -> ตั้งสถานะ DONE แล้ว")
     elseif res.StatusCode == 401 then
         apiKey = nil
     elseif tostring(res.Body):find("feature_not_licensed") then
